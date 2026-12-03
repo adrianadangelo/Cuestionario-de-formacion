@@ -394,7 +394,7 @@ function doLogin() {
   var v = document.getElementById('inp-ced').value.trim().toLowerCase();
   document.getElementById('msg-error').style.display = 'none';
   document.getElementById('msg-warn').style.display = 'none';
-  if (!/^[^\s@]+@farmatodo\.com\$/.test(v)) { showLoginMsg('msg-error', 'Ingresa un correo v\u00e1lido con dominio @farmatodo.com'); return; }
+  if (!/^[^\s@]+@farmatodo\.com$/.test(v)) { showLoginMsg('msg-error', 'Ingresa un correo v\u00e1lido con dominio @farmatodo.com'); return; }
 
   if (MODO_PRUEBAS) {
     startSurvey(v);
@@ -521,4 +521,133 @@ function buildHours() {
     b.onclick = function () {
       var was = b.classList.contains('selected');
       document.querySelectorAll('.hour-btn').forEach(function (x) { x.classList.remove('selected'); });
-      if (!was) b.classList.add('selected
+      if (!was) b.classList.add('selected');
+    };
+    c.appendChild(b);
+  });
+}
+
+/* Lectura de respuestas */
+function gLikert() {
+  var r = {};
+  LIKERT_GROUPS.forEach(function (g) {
+    LIKERT[g].forEach(function (item) {
+      var ch = document.querySelector('input[name="lk_' + item.k + '"]:checked');
+      r[item.k] = ch ? parseInt(ch.value, 10) : null;
+    });
+  });
+  return r;
+}
+function gChecked(cid) { return Array.from(document.querySelectorAll('#' + cid + ' .check-item.checked')).map(function (e) { return e.dataset.v; }); }
+function gRadio(cid) { var s = document.querySelector('#' + cid + ' .radio-item.selected'); return s ? s.querySelector('.radio-label').textContent : ''; }
+function gHours() { var s = document.querySelector('.hour-btn.selected'); return s ? s.textContent : ''; }
+function gVal(id) { var el = document.getElementById(id); return (el && el.value) ? el.value.trim() : ''; }
+
+function collect() {
+  return {
+    correo: correo, nombre: gVal('f-nombre'), unidad: gVal('f-unidad'),
+    nivel: gVal('f-nivel'), puesto: gVal('f-puesto'),
+    intereses: gLikert(),
+    otros_temas: gVal('f-reto'),
+    modalidades: gChecked('cg-modal'), duracion: gRadio('rl-dur'),
+    disponibilidad: gChecked('cg-disp'), horas: gHours(), obstaculos: gChecked('cg-obs'),
+    objetivo: gRadio('rl-obj'), necesidades_equipo: gVal('f-brechas'),
+    comentarios: gVal('f-coment'),
+    fecha: new Date().toLocaleDateString('es', { day: '2-digit', month: '2-digit', year: 'numeric' })
+  };
+}
+
+function interesPromedio(d) {
+  var vals = Object.values(d.intereses || {}).filter(function (v) { return v != null; });
+  return vals.length ? vals.reduce(function (a, b) { return a + b; }, 0) / vals.length : null;
+}
+
+function temasPrioritarios(d) {
+  var out = [];
+  LIKERT_GROUPS.forEach(function (g) {
+    LIKERT[g].forEach(function (item) {
+      var v = (d.intereses || {})[item.k];
+      if (v != null && v >= 3) out.push(item.s);
+    });
+  });
+  return out;
+}
+
+/* Envío a Google Sheets: una columna por tema y listas separadas por "; " */
+function toSheetPayload(d) {
+  var p = {
+    correo: d.correo, nombre: d.nombre, unidad: d.unidad, nivel: d.nivel, puesto: d.puesto, fecha: d.fecha
+  };
+  LIKERT_GROUPS.forEach(function (g) {
+    LIKERT[g].forEach(function (item) {
+      var v = d.intereses[item.k];
+      p['int_' + item.k] = (v == null) ? '' : v;
+    });
+  });
+  var prom = interesPromedio(d);
+  p.interes_promedio = prom == null ? '' : Number(prom.toFixed(2));
+  p.otros_temas = d.otros_temas;
+  p.modalidades = d.modalidades.join('; ');
+  p.duracion = d.duracion;
+  p.disponibilidad = d.disponibilidad.join('; ');
+  p.horas = d.horas;
+  p.obstaculos = d.obstaculos.join('; ');
+  p.objetivo = d.objetivo;
+  p.necesidades_equipo = d.necesidades_equipo;
+  p.comentarios = d.comentarios;
+  return p;
+}
+
+function sendToSheet(data) {
+  if (!SHEET_ENDPOINT) return;
+  fetch(SHEET_ENDPOINT, {
+    method: 'POST',
+    mode: 'no-cors',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(toSheetPayload(data))
+  }).catch(function (err) { console.error('No se pudo enviar a Google Sheets', err); });
+}
+
+function submitSurvey() {
+  var data = collect();
+  var all = loadAll();
+  all[correo] = { nombre: data.nombre, unidad: data.unidad, nivel: data.nivel, puesto: data.puesto, fecha: data.fecha };
+  saveAll(all);
+  sendToSheet(data);
+  showResult(data);
+  document.getElementById('inp-ced').value = '';
+}
+
+function showResult(d) {
+  var temas = temasPrioritarios(d);
+  document.getElementById('res-sub').textContent = [d.nombre || 'Colaborador/a', d.nivel, d.unidad].filter(Boolean).join(' \u00b7 ');
+  var h = '<div class="metrics-row">'
+    + '<div class="metric-card"><div class="metric-val">' + temas.length + '</div><div class="metric-label">Temas de mayor inter\u00e9s</div></div>'
+    + '</div>';
+  if (temas.length) h += '<div class="gaps-section"><div class="gaps-title"><span class="gap-dot" style="background:#001E62"></span>Formaciones de mayor inter\u00e9s</div><div class="tag-cloud">' + temas.map(function (g) { return '<span class="tag tag-green">' + esc(g) + '</span>'; }).join('') + '</div></div>';
+  if (d.modalidades.length) h += '<div class="gaps-section"><div class="gaps-title"><span class="gap-dot" style="background:#418FDE"></span>Modalidades preferidas</div><div class="tag-cloud">' + d.modalidades.map(function (m) { return '<span class="tag tag-blue">' + esc(m) + '</span>'; }).join('') + '</div></div>';
+  if (d.objetivo) h += '<div class="gaps-section"><div class="gaps-title"><span class="gap-dot" style="background:#00A6DC"></span>Objetivo de desarrollo</div><div class="tag-cloud"><span class="tag tag-green">' + esc(d.objetivo) + '</span></div></div>';
+  h += '<div class="thankyou-box">Respuestas registradas el ' + esc(d.fecha) + '.<br>La Gerencia de Capacitaci\u00f3n las analizar\u00e1 para el plan formativo 2026\u20132027.<br><strong style="color:rgba(255,255,255,.9)">\u00a1Gracias por tu participaci\u00f3n!</strong></div>';
+  document.getElementById('res-body').innerHTML = h;
+  goScreen('result');
+}
+
+window.addEventListener('DOMContentLoaded', function () {
+  document.getElementById('btn-login').onclick = doLogin;
+  document.getElementById('inp-ced').onkeydown = function (e) { if (e.key === 'Enter') doLogin(); };
+  var sL = 'No me interesa / no lo necesito', sR = 'Muy interesado/a, es prioridad';
+  buildLikert('lt-interp', 'interp', sL, sR);
+  buildLikert('lt-gest', 'gest', sL, sR);
+  buildLikert('lt-lider', 'lider', sL, sR);
+  buildCheckGrid('cg-modal', ['E-learning / cursos online autogestionados', 'Aula presencial con instructor', 'Workshop pr\u00e1ctico presencial', 'Blended (online + presencial)', 'Mentoring o coaching individual', 'Comunidades de pr\u00e1ctica internas', 'Microlearning en app m\u00f3vil', 'Benchmark / visitas a otras empresas', 'Webinar en vivo online', 'Diplomado / programa externo'], 3);
+  buildCheckGrid('cg-disp', ['Ma\u00f1anas entre semana', 'Tardes entre semana', 'D\u00edas de capacitaci\u00f3n designados', 'Fines de semana (ma\u00f1ana)', 'Flexible: sin preferencia'], 0);
+  buildCheckGrid('cg-obs', ['Carga operativa muy elevada', 'Horarios poco flexibles', 'Contenidos poco relevantes al puesto', 'Plataformas dif\u00edciles de usar', 'Falta de seguimiento post-formaci\u00f3n', 'Cursos demasiado extensos o te\u00f3ricos', 'Poca comunicaci\u00f3n de la oferta disponible', 'Sin obst\u00e1culos relevantes'], 0);
+  buildRadio('rl-dur', ['30\u201360 minutos (microlearning)', '2\u20133 horas (taller enfocado)', 'D\u00eda completo (workshop intensivo)', 'Programa de varios d\u00edas o semanas', 'Me adapto a cualquier formato']);
+  buildRadio('rl-obj', ['Profundizar mi especialidad actual', 'Prepararme para ascender al siguiente nivel', 'Desarrollar capacidades de liderazgo', 'Mejorar mi desempe\u00f1o en indicadores clave', 'Ampliarme hacia otra unidad de negocio', 'Actualizaci\u00f3n en herramientas digitales y tecnolog\u00eda', 'Cumplir requisitos regulatorios o de certificaci\u00f3n']);
+  buildHours();
+  document.getElementById('f-nivel').addEventListener('change', aplicarNivel);
+});
+</script>
+<footer class="site-footer">Farmatodo · Gerencia de Capacitación · Vicepresidencia de Recursos Humanos</footer>
+</body>
+</html>
